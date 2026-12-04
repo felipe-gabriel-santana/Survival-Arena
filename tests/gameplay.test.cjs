@@ -17,6 +17,7 @@ const EnemySpawner = require("../src/scripts/EnemySpawner.ts").default;
 const Player = require("../src/scripts/moving.ts").default;
 const { Projectile } = require("../src/scripts/projectile.ts");
 const { dropTrailSegment } = require("../src/scripts/plasmaTrail.ts");
+const { Arena, OBSTACLES, setArenaColliders } = require("../src/entities/arena.ts");
 Module._load = load;
 
 const engines = [];
@@ -112,5 +113,62 @@ test("cadência das armas não depende do FPS nem perde a sobra do quadro", () =
         // 3 s a 6 tiros/s. Antes, a 25 FPS, saíam só 15 (o timer era zerado a cada tiro).
         assert.ok(shots >= 17 && shots <= 19, `${frameMs} ms/quadro: ${shots} tiros`);
         EnemySpawner.enemies.length = 0;
+    }
+});
+
+test("jogador não mira em inimigo atrás de parede, e sim no visível mais distante", () => {
+    const scene = makeScene(16);
+    setArenaColliders(OBSTACLES);
+    try {
+        // Obstáculo { x: 0, z: 1200, w: 100, d: 600 }: parede fina no eixo Z.
+        const wall = OBSTACLES.find((b) => b.x === 0 && b.z === 1200);
+        assert.ok(wall);
+        assert.equal(Arena.blocksLine(-200, 1200, 200, 1200), true);
+        assert.equal(Arena.blocksLine(-200, 1600, 200, 1600), false); // passa acima da parede
+
+        const playerMesh = MeshBuilder.CreateBox("Player", { size: 100 }, scene);
+        playerMesh.position.set(-200, 0, 1200);
+        const player = new Player(playerMesh);
+
+        const hidden = MeshBuilder.CreateBox("Enemy", { size: 60 }, scene);
+        hidden.position.set(200, 0, 1200); // 400 de distância, atrás da parede
+        const visible = MeshBuilder.CreateBox("Enemy", { size: 60 }, scene);
+        visible.position.set(-200, 0, 700); // 500 de distância, sem obstáculo no caminho
+        EnemySpawner.enemies.push(hidden, visible);
+        assert.equal(player.findClosestEnemy(), visible);
+
+        // Só sobra o escondido: sem alvo, em vez de atirar na parede.
+        EnemySpawner.enemies.length = 0;
+        EnemySpawner.enemies.push(hidden);
+        assert.equal(player.findClosestEnemy(), null);
+    } finally {
+        setArenaColliders([]);
+    }
+});
+
+test("câmera desliza pela borda sem sair da arena e sem se aproximar do jogador", () => {
+    const { ARENA } = require("../src/entities/arena.ts");
+    const limit = ARENA.half - 30;
+
+    const outside = { x: 300, y: 600, z: -2800 };
+    Arena.clampCamera(outside);
+    assert.deepEqual(outside, { x: 300, y: 600, z: -limit }); // altura e x preservados
+
+    const corner = { x: 5000, y: 10, z: 5000 };
+    Arena.clampCamera(corner);
+    assert.deepEqual(corner, { x: limit, y: 10, z: limit });
+
+    const inside = { x: 100, y: 300, z: -1500 };
+    Arena.clampCamera(inside);
+    assert.deepEqual(inside, { x: 100, y: 300, z: -1500 });
+
+    // Obstáculos não afetam a câmera (ver a parede é permitido).
+    setArenaColliders(OBSTACLES);
+    try {
+        const nearWall = { x: 0, y: 0, z: 1200 };
+        Arena.clampCamera(nearWall);
+        assert.deepEqual(nearWall, { x: 0, y: 0, z: 1200 });
+    } finally {
+        setArenaColliders([]);
     }
 });
