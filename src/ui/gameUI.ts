@@ -368,6 +368,7 @@ export class GameUI {
                 <div class="sa-stripe"></div>
                 <p class="sa-sub">Aguente o máximo que conseguir e fique mais forte a cada nível.</p>
                 <button class="sa-btn" data-action="start">Iniciar</button>
+                <a class="sa-btn" href="/exposicao" style="display:inline-block;margin-top:12px;text-decoration:none">Sala de exposição</a>
                 ${this.controlsHelp()}
             </div>
         `);
