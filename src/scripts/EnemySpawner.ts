@@ -1,6 +1,6 @@
 import { Mesh, MeshBuilder } from "@babylonjs/core/Meshes";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
-import { IScript, applyScriptOnObject } from "babylonjs-editor-tools";
+import type { IScript } from "babylonjs-editor-tools";
 import EnemyIA from "./EnemyIA";
 import { ENEMIES, ENEMY_COLLISION_GROUPS, EnemyStats } from "../entities/enemy";
 import { GameState } from "../gameState";
@@ -15,6 +15,25 @@ const ENEMY_UNLOCK_MS: { [type in keyof typeof ENEMIES]: number } = {
     goblin: 2 * 60000,
     orc: 5 * 60000,
 };
+/**
+ * Liga o EnemyIA à malha com observers removíveis. O applyScriptOnObject do editor não
+ * guarda o observer de onUpdate: cada inimigo morto deixava um callback (e a malha, o
+ * modelo e a barra de vida presos nele) rodando para sempre, e o custo por quadro
+ * crescia a cada abate.
+ */
+function attachEnemyScript(mesh: Mesh): EnemyIA {
+    const scene = mesh.getScene();
+    const instance = new EnemyIA(mesh);
+    const start = scene.onBeforeRenderObservable.addOnce(() => instance.onStart());
+    const update = scene.onBeforeRenderObservable.add(() => instance.onUpdate());
+    mesh.onDisposeObservable.addOnce(() => {
+        scene.onBeforeRenderObservable.remove(start);
+        scene.onBeforeRenderObservable.remove(update);
+        instance.onStop();
+    });
+    return instance;
+}
+
 export default class EnemySpawner implements IScript {
 
     // Intervalo entre spawns: começa em 3s e encurta com o tempo de partida, até o mínimo.
@@ -206,7 +225,7 @@ export default class EnemySpawner implements IScript {
         }
 
         try {
-            applyScriptOnObject(enemyMesh, EnemyIA);
+            attachEnemyScript(enemyMesh);
         } catch (error) {
             enemyMesh.dispose();
             throw error;

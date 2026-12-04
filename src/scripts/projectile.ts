@@ -14,8 +14,9 @@ import { createBulletBase } from "../entities/bulletModel";
 import { Arena } from "../entities/arena";
 import { forkEfficiency, lifeDamageMultiplier, plasmaTrailDuration, plasmaTrailFraction } from "../entities/specials";
 import { dropTrailSegment, TRAIL_SIZE_RATIO, TRAIL_SPACING, updateTrail } from "./plasmaTrail";
+import type { PlayerStats } from "../entities/player";
 type ProjectileGrid = {
-    cells: Map<string, AbstractMesh[]>;
+    cells: Map<number, AbstractMesh[]>;
     buckets: AbstractMesh[][];
     usedBuckets: number;
 };
@@ -25,6 +26,17 @@ const BOUNCE_LIFE_SECONDS = 2;
 
 // Bifurcação: ângulo de cada bala bifurcada em relação à direção do tiro.
 const FORK_ANGLE_DEG = 25;
+
+// Maior passo de tempo simulado num quadro (s). Depois de um travamento ou de voltar de
+// outra aba o delta pode chegar a segundos, e a bala atravessaria inimigos e obstáculos.
+const MAX_STEP_SECONDS = 0.1;
+
+// Chave numérica da célula da grade (evita criar uma string por consulta).
+// A arena tem poucas dezenas de células por eixo; o deslocamento cobre negativos.
+const GRID_OFFSET = 1 << 15;
+function cellKey(x: number, z: number): number {
+    return (x + GRID_OFFSET) * (GRID_OFFSET * 2) + (z + GRID_OFFSET);
+}
 
 export class Projectile {
     private speed = 300;
@@ -213,7 +225,7 @@ export class Projectile {
     // =========================================================
 
     private updateFromGrid(
-        grid: Map<string, AbstractMesh[]>,
+        grid: Map<number, AbstractMesh[]>,
         cellSize: number,
         searchRadius: number,
         dt: number,
@@ -273,7 +285,7 @@ export class Projectile {
         // Consulta somente as células próximas.
         for (let x = minX; x <= maxX && !hitThisFrame; x++) {
             for (let z = minZ; z <= maxZ; z++) {
-                const cell = grid.get(`${x},${z}`);
+                const cell = grid.get(cellKey(x, z));
 
                 if (!cell) continue;
 
@@ -309,24 +321,36 @@ export class Projectile {
 
     public static updateAll(
         projectiles: Projectile[],
-        enemies: AbstractMesh[]
+        enemies: AbstractMesh[],
+        sceneHint?: Scene
     ): Projectile[] {
         const cellSize = 125;
         let largestEnemyRadius = 0;
 
-        // Encontra o primeiro projétil ainda válido para identificar a cena.
-        let scene: Scene | null = null;
+        // Usa a cena informada; sem ela, identifica pelo primeiro projétil ainda válido.
+        let scene: Scene | null = sceneHint ?? null;
 
-        for (const projectile of projectiles) {
-            if (!projectile.mesh.isDisposed()) {
-                scene = projectile.mesh.getScene();
-                break;
+        if (!scene) {
+            for (const projectile of projectiles) {
+                if (!projectile.mesh.isDisposed()) {
+                    scene = projectile.mesh.getScene();
+                    break;
+                }
             }
         }
 
         // Remove referências a projéteis já descartados.
         if (!scene) {
             projectiles.length = 0;
+            return projectiles;
+        }
+
+        // O delta time é calculado uma única vez por quadro (limitado, ver MAX_STEP_SECONDS).
+        const dt = Math.min(Math.max(scene.getEngine().getDeltaTime() / 1000, 0), MAX_STEP_SECONDS);
+
+        // Sem projéteis em voo o rastro do plasma ainda precisa causar dano e expirar.
+        if (projectiles.length === 0) {
+            updateTrail(dt, enemies);
             return projectiles;
         }
 
@@ -353,7 +377,7 @@ export class Projectile {
                 enemy.position.z / cellSize
             );
 
-            const key = `${cellX},${cellZ}`;
+            const key = cellKey(cellX, cellZ);
 
             let cell = grid.cells.get(key);
 
@@ -371,9 +395,6 @@ export class Projectile {
 
             cell.push(enemy);
         }
-
-        // O delta time é calculado uma única vez por quadro.
-        const dt = scene.getEngine().getDeltaTime() / 1000;
 
         // Compacta a própria lista, sem criar outro array.
         let writeIndex = 0;
@@ -407,7 +428,7 @@ export class Projectile {
         Projectile.pendingForks.length = 0;
 
         // Segmentos de rastro (canhão de plasma): dano periódico nos inimigos em cima deles.
-        updateTrail(scene.getEngine().getDeltaTime() / 1000, enemies);
+        updateTrail(dt, enemies);
 
         return projectiles;
     }
@@ -420,14 +441,13 @@ export class Projectile {
         scene: Scene,
         posicaoInicial: Vector3,
         direction: Vector3,
-        weaponId: string = "default"
+        weaponId: string = "default",
+        stats?: PlayerStats
     ): Projectile[] {
-        const playerMesh = scene.meshes.find(
-            mesh => mesh.metadata?.playerComponent
-        );
-
-        const playerStats =
-            playerMesh?.metadata?.playerComponent?.statsP;
+        // O jogador informa os próprios stats; a busca na cena (O(n) por tiro) fica como reserva.
+        const playerStats: PlayerStats | undefined = stats ??
+            scene.meshes.find(mesh => mesh.metadata?.playerComponent)
+                ?.metadata?.playerComponent?.statsP;
 
         const weapon = getWeapon(weaponId);
 
@@ -749,8 +769,10 @@ export class Projectile {
     public update(enemies: AbstractMesh[]): boolean {
         if (this.mesh.isDisposed()) return false;
 
-        const dt =
-            this.mesh.getScene().getEngine().getDeltaTime() / 1000;
+        const dt = Math.min(
+            Math.max(this.mesh.getScene().getEngine().getDeltaTime() / 1000, 0),
+            MAX_STEP_SECONDS
+        );
 
         const movement = this.speed * dt;
 

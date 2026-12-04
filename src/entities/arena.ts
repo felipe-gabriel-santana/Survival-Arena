@@ -39,8 +39,12 @@ const colliders: Box2D[] = [];
 export const Arena = {
     hitsWall(x: number, z: number, pad = 0): boolean {
         if (Math.abs(x) > ARENA.half - pad || Math.abs(z) > ARENA.half - pad) return true;
-        return colliders.some((c) =>
-            x > c.minX - pad && x < c.maxX + pad && z > c.minZ - pad && z < c.maxZ + pad);
+        // Laço simples: chamado por todo projétil a cada quadro, sem criar closures.
+        for (let i = 0; i < colliders.length; i++) {
+            const c = colliders[i];
+            if (x > c.minX - pad && x < c.maxX + pad && z > c.minZ - pad && z < c.maxZ + pad) return true;
+        }
+        return false;
     },
 
     isFree(x: number, z: number, radius: number): boolean {

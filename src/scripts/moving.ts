@@ -419,18 +419,30 @@ export default class SceneComponent implements IScript {
                         this.mesh.getScene(),
                         this.mesh.position,
                         direction,
-                        weaponId
+                        weaponId,
+                        this.statsP
                     );
-                    this.projectiles.push(...newProjectiles);
+                    for (const projectile of newProjectiles) this.projectiles.push(projectile);
                     this.weaponOrbit?.notifyFire(weaponId);
+                    // Desconta só o cooldown: zerar perdia a sobra do quadro e a cadência
+                    // real ficava abaixo da nominal (pior quanto mais rápida a arma ou menor o FPS).
+                    // O teto evita rajadas acumuladas depois de um travamento.
+                    this.weaponTimers[weaponId] = Math.min(
+                        this.weaponTimers[weaponId] - fireCooldown,
+                        fireCooldown
+                    );
+                } else {
+                    // Sem alvo a arma fica pronta e dispara assim que um inimigo aparecer,
+                    // em vez de esperar um cooldown inteiro.
+                    this.weaponTimers[weaponId] = fireCooldown;
                 }
-                this.weaponTimers[weaponId] = 0;
             }
         }
 
         this.projectiles = Projectile.updateAll(
             this.projectiles,
-            EnemySpawner.enemies
+            EnemySpawner.enemies,
+            this.mesh.getScene()
         );
         // Uma morte pode abrir a recompensa durante a atualização dos projéteis.
         if (GameState.isPaused || GameState.isGameOver) return;

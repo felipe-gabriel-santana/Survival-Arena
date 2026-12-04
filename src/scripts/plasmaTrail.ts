@@ -42,6 +42,8 @@ function getBase(scene: Scene): Mesh {
         base.material = material;
         base.setEnabled(false);
         base.isPickable = false;
+        // O estado é do módulo: sem isso, segmentos de uma cena descartada continuariam na lista.
+        scene.onDisposeObservable.addOnce(clearTrail);
     }
     return base;
 }
@@ -73,9 +75,24 @@ export function dropTrailSegment(
     });
 }
 
+/** Remove todos os segmentos e zera o relógio do rastro. */
+export function clearTrail(): void {
+    for (const segment of segments) {
+        if (!segment.mesh.isDisposed()) segment.mesh.dispose();
+    }
+    segments.length = 0;
+    clock = 0;
+    base = null;
+}
+
 /** Avança o tempo do rastro, causa os ticks de dano e remove segmentos vencidos. */
 export function updateTrail(dt: number, enemies: AbstractMesh[]): void {
+    if (segments.length === 0) return;
     clock += dt;
+
+    // Cópia feita uma vez por quadro, e só se algum segmento for causar dano:
+    // receber dano pode remover inimigos da lista original no meio do laço.
+    let snapshot: AbstractMesh[] | null = null;
 
     for (let i = segments.length - 1; i >= 0; i--) {
         const segment = segments[i];
@@ -88,14 +105,14 @@ export function updateTrail(dt: number, enemies: AbstractMesh[]): void {
 
         if (clock >= segment.nextTick) {
             segment.nextTick += TRAIL_TICK_SECONDS;
-            tick(segment, enemies);
+            snapshot ??= enemies.slice();
+            tick(segment, snapshot);
         }
     }
 }
 
 function tick(segment: Segment, enemies: AbstractMesh[]): void {
-    // Cópia: receber dano pode remover inimigos da lista original no meio do laço.
-    for (const enemy of [...enemies]) {
+    for (const enemy of enemies) {
         if (enemy.isDisposed()) continue;
 
         const dx = enemy.position.x - segment.x;
