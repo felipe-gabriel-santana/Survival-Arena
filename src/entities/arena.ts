@@ -35,12 +35,82 @@ export const OBSTACLES: Block[] = [
 interface Box2D { minX: number; maxX: number; minZ: number; maxZ: number }
 const colliders: Box2D[] = [];
 
+function toCollider(b: Block): Box2D {
+    return {
+        minX: b.x - b.w / 2, maxX: b.x + b.w / 2,
+        minZ: b.z - b.d / 2, maxZ: b.z + b.d / 2,
+    };
+}
+
+/** Folga entre a câmera e as paredes externas, para o plano de corte não atravessá-las. */
+const CAMERA_PAD = 30;
+
+/** Troca os colisores 2D sem criar malhas (usado por testes, que não têm canvas). */
+export function setArenaColliders(blocks: Block[]): void {
+    colliders.length = 0;
+    for (const b of blocks) {
+        colliders.push(toCollider(b));
+    }
+}
+
 /** Consultas 2D usadas por projéteis e pelo spawner de inimigos. */
 export const Arena = {
     hitsWall(x: number, z: number, pad = 0): boolean {
         if (Math.abs(x) > ARENA.half - pad || Math.abs(z) > ARENA.half - pad) return true;
-        return colliders.some((c) =>
-            x > c.minX - pad && x < c.maxX + pad && z > c.minZ - pad && z < c.maxZ + pad);
+        // Laço simples: chamado por todo projétil a cada quadro, sem criar closures.
+        for (let i = 0; i < colliders.length; i++) {
+            const c = colliders[i];
+            if (x > c.minX - pad && x < c.maxX + pad && z > c.minZ - pad && z < c.maxZ + pad) return true;
+        }
+        return false;
+    },
+
+    /**
+     * Linha de visão: true se o segmento (x1, z1) -> (x2, z2) cruza algum obstáculo.
+     * Teste de "slab" contra cada caixa; as paredes externas não importam aqui,
+     * pois os dois pontos ficam dentro da arena.
+     */
+    blocksLine(x1: number, z1: number, x2: number, z2: number): boolean {
+        const dx = x2 - x1;
+        const dz = z2 - z1;
+        for (let i = 0; i < colliders.length; i++) {
+            const c = colliders[i];
+            let tMin = 0;
+            let tMax = 1;
+            if (Math.abs(dx) < 1e-9) {
+                if (x1 <= c.minX || x1 >= c.maxX) continue;
+            } else {
+                let t1 = (c.minX - x1) / dx;
+                let t2 = (c.maxX - x1) / dx;
+                if (t1 > t2) { const t = t1; t1 = t2; t2 = t; }
+                tMin = Math.max(tMin, t1);
+                tMax = Math.min(tMax, t2);
+                if (tMin >= tMax) continue;
+            }
+            if (Math.abs(dz) < 1e-9) {
+                if (z1 <= c.minZ || z1 >= c.maxZ) continue;
+            } else {
+                let t1 = (c.minZ - z1) / dz;
+                let t2 = (c.maxZ - z1) / dz;
+                if (t1 > t2) { const t = t1; t1 = t2; t2 = t; }
+                tMin = Math.max(tMin, t1);
+                tMax = Math.min(tMax, t2);
+                if (tMin >= tMax) continue;
+            }
+            return true;
+        }
+        return false;
+    },
+
+    /**
+     * Mantém a câmera do lado de dentro das paredes externas: só x/z são limitados,
+     * então ela desliza ao longo da borda mantendo a altura (não cola no jogador).
+     * Obstáculos não interferem: ver a parede é permitido, só não atravessar a borda.
+     */
+    clampCamera(position: { x: number; z: number }, pad = CAMERA_PAD): void {
+        const limit = ARENA.half - pad;
+        position.x = Math.max(-limit, Math.min(limit, position.x));
+        position.z = Math.max(-limit, Math.min(limit, position.z));
     },
 
     isFree(x: number, z: number, radius: number): boolean {
@@ -117,10 +187,7 @@ function addBlock(
     mesh.checkCollisions = true;
     mesh.isPickable = false;
     mesh.receiveShadows = true;
-    colliders.push({
-        minX: b.x - b.w / 2, maxX: b.x + b.w / 2,
-        minZ: b.z - b.d / 2, maxZ: b.z + b.d / 2,
-    });
+    colliders.push(toCollider(b));
     return mesh;
 }
 

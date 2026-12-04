@@ -9,7 +9,7 @@ import { getBossRewardChoices, getUpgradeChoices, Upgrade } from "../entities/up
 import { getWeapon } from "../entities/guns";
 import EnemySpawner from "./EnemySpawner";
 import { CameraManager } from "./cameraManager";
-import { ARENA } from "../entities/arena";
+import { Arena, ARENA } from "../entities/arena";
 import { GameUI } from "../ui/gameUI";
 import { BOSS, BossReward, getBossEncounters } from "../entities/boss";
 import { ENEMY_COLLISION_GROUPS } from "../entities/enemy";
@@ -313,27 +313,27 @@ export default class SceneComponent implements IScript {
 
         return this.currentTarget;
     }
+    /**
+     * Inimigo mais próximo que o jogador consegue ver. Inimigos atrás de paredes ou
+     * obstáculos são ignorados: mirar neles só gastava tiros na parede.
+     * Sem nenhum visível, retorna null e as armas esperam prontas.
+     */
     private findClosestEnemy(): AbstractMesh | null {
-        const enemies = EnemySpawner.enemies;
-        if (enemies.length === 0) return null;
+        const px = this.mesh.position.x;
+        const pz = this.mesh.position.z;
+        let closest: AbstractMesh | null = null;
+        let closestDist = Infinity;
 
-        let closest: AbstractMesh = enemies[0];
-        let closestDist = Vector3.DistanceSquared(
-            this.mesh.position,
-            closest.position
-        );
-
-        for (const enemy of enemies) {
-
-            const dist = Vector3.DistanceSquared(
-                this.mesh.position,
-                enemy.position
-            );
-
-            if (dist < closestDist) {
-                closest = enemy;
-                closestDist = dist;
-            }
+        for (const enemy of EnemySpawner.enemies) {
+            if (enemy.isDisposed()) continue;
+            const dx = enemy.position.x - px;
+            const dz = enemy.position.z - pz;
+            const dist = dx * dx + dz * dz;
+            // A linha de visão só é testada para quem já seria o novo mais próximo.
+            if (dist >= closestDist) continue;
+            if (Arena.blocksLine(px, pz, enemy.position.x, enemy.position.z)) continue;
+            closest = enemy;
+            closestDist = dist;
         }
         return closest;
     }
@@ -419,18 +419,30 @@ export default class SceneComponent implements IScript {
                         this.mesh.getScene(),
                         this.mesh.position,
                         direction,
-                        weaponId
+                        weaponId,
+                        this.statsP
                     );
-                    this.projectiles.push(...newProjectiles);
+                    for (const projectile of newProjectiles) this.projectiles.push(projectile);
                     this.weaponOrbit?.notifyFire(weaponId);
+                    // Desconta só o cooldown: zerar perdia a sobra do quadro e a cadência
+                    // real ficava abaixo da nominal (pior quanto mais rápida a arma ou menor o FPS).
+                    // O teto evita rajadas acumuladas depois de um travamento.
+                    this.weaponTimers[weaponId] = Math.min(
+                        this.weaponTimers[weaponId] - fireCooldown,
+                        fireCooldown
+                    );
+                } else {
+                    // Sem alvo a arma fica pronta e dispara assim que um inimigo aparecer,
+                    // em vez de esperar um cooldown inteiro.
+                    this.weaponTimers[weaponId] = fireCooldown;
                 }
-                this.weaponTimers[weaponId] = 0;
             }
         }
 
         this.projectiles = Projectile.updateAll(
             this.projectiles,
-            EnemySpawner.enemies
+            EnemySpawner.enemies,
+            this.mesh.getScene()
         );
         // Uma morte pode abrir a recompensa durante a atualização dos projéteis.
         if (GameState.isPaused || GameState.isGameOver) return;

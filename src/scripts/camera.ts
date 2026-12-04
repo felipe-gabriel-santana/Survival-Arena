@@ -2,6 +2,7 @@ import { TargetCamera, Vector3 } from "@babylonjs/core";
 import { IScript } from "babylonjs-editor-tools";
 import { GameState } from "../gameState";
 import { CameraManager, CameraRig } from "./cameraManager";
+import { Arena } from "../entities/arena";
 
 export default class CameraOrbit implements IScript, CameraRig{
     private static readonly SLOT = 1;
@@ -50,7 +51,9 @@ export default class CameraOrbit implements IScript, CameraRig{
             -Math.cos(this.yaw) * cosP
         ).scaleInPlace(this.radius);
 
-        this.camera.position.copyFrom(target.add(offset));
+        this.camera.position.copyFrom(target).addInPlace(offset);
+        // Perto da borda a câmera desliza pela parede, sem sair da arena; continua mirando no jogador.
+        Arena.clampCamera(this.camera.position);
         this.camera.setTarget(target);
     }
 
