@@ -1,6 +1,7 @@
 import type { Upgrade } from "../entities/upgrade";
 import { WEAPONS } from "../entities/guns";
 import { modelPreview } from "./modelPreview";
+import type { BossHealth, BossReward } from "../entities/boss";
 
 /**
  * Interface do jogo em HTML/CSS sobre o canvas: HUD (vida, nível, XP, tempo)
@@ -45,6 +46,7 @@ const CSS = `
     user-select: none;
 }
 .sa-root * { box-sizing: border-box; }
+.sa-root [hidden] { display: none !important; }
 
 /* ---------- HUD ---------- */
 .sa-timer {
@@ -58,6 +60,19 @@ const CSS = `
     font-variant-numeric: tabular-nums;
     text-shadow: 0 2px 8px #000;
 }
+.sa-boss {
+    position: absolute;
+    top: 58px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(560px, calc(100vw - 32px));
+    padding: 10px 14px;
+    background: var(--panel);
+    border: 1px solid var(--red);
+}
+.sa-boss .sa-bar { height: 14px; margin: 8px 0 0; }
+.sa-boss-fill { background: var(--red); }
+.sa-boss-warning { text-align: center; color: var(--yellow); letter-spacing: 0.06em; }
 .sa-panel {
     position: absolute;
     left: 16px;
@@ -144,7 +159,7 @@ kbd {
 /* ---------- Cartas de upgrade ---------- */
 .sa-cards {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--card-columns, 4), minmax(0, 1fr));
     gap: 14px;
     margin-top: 4px;
 }
@@ -216,7 +231,7 @@ function accentFor(upgrade: Upgrade): string {
 }
 
 function tagFor(upgrade: Upgrade): string {
-    if (!upgrade.weaponId) return upgrade.id === "life" ? "Jogador · Vida" : "Jogador · Movimento";
+    if (!upgrade.weaponId) return upgrade.iconModel === "icon_life" ? "Jogador · Vida" : "Jogador · Movimento";
     return WEAPONS[upgrade.weaponId]?.label ?? upgrade.weaponId;
 }
 
@@ -242,6 +257,12 @@ export class GameUI {
     private readonly levelEl: HTMLSpanElement;
     private readonly xpLabel: HTMLSpanElement;
     private readonly xpFill: HTMLDivElement;
+    private readonly bossEl: HTMLDivElement;
+    private readonly bossName: HTMLSpanElement;
+    private readonly bossHp: HTMLSpanElement;
+    private readonly bossFill: HTMLDivElement;
+    private readonly bossWarning: HTMLDivElement;
+    private lastBossState = "";
     private overlay: HTMLDivElement | null = null;
     private keyHandler: ((e: KeyboardEvent) => void) | null = null;
 
@@ -253,6 +274,16 @@ export class GameUI {
         this.root.innerHTML = `
             <div class="sa-hud">
                 <div class="sa-timer">00:00</div>
+                <div class="sa-boss" hidden>
+                    <div class="sa-row">
+                        <span class="sa-value sa-boss-name"></span>
+                        <span class="sa-value sa-boss-hp"></span>
+                    </div>
+                    <div class="sa-bar" role="progressbar" aria-label="Vida do boss" aria-valuemin="0">
+                        <div class="sa-fill sa-boss-fill"></div>
+                    </div>
+                </div>
+                <div class="sa-boss sa-boss-warning" role="status" hidden></div>
                 <div class="sa-panel">
                     <div class="sa-row">
                         <span class="sa-label">Vida</span>
@@ -276,6 +307,11 @@ export class GameUI {
         this.levelEl = this.root.querySelector(".sa-level") as HTMLSpanElement;
         this.xpLabel = this.root.querySelector(".sa-xp-label") as HTMLSpanElement;
         this.xpFill = this.root.querySelector(".sa-xp-fill") as HTMLDivElement;
+        this.bossEl = this.root.querySelector(".sa-boss") as HTMLDivElement;
+        this.bossName = this.root.querySelector(".sa-boss-name") as HTMLSpanElement;
+        this.bossHp = this.root.querySelector(".sa-boss-hp") as HTMLSpanElement;
+        this.bossFill = this.root.querySelector(".sa-boss-fill") as HTMLDivElement;
+        this.bossWarning = this.root.querySelector(".sa-boss-warning") as HTMLDivElement;
     }
 
     // ------------------------------------------------------------------
@@ -295,6 +331,26 @@ export class GameUI {
         const xpPct = Math.max(0, Math.min(1, data.xp / data.xpToNext));
         this.xpLabel.textContent = `${Math.floor(data.xp)} / ${data.xpToNext} XP`;
         this.xpFill.style.width = `${xpPct * 100}%`;
+    }
+
+    public setBoss(boss: BossHealth | null, warningLevel: number | null): void {
+        const key = boss ? `${boss.kind}:${boss.level}:${boss.hp}:${boss.maxHp}` : `warning:${warningLevel}`;
+        if (key === this.lastBossState) return;
+        this.lastBossState = key;
+        this.bossEl.hidden = !boss;
+        this.bossWarning.hidden = !!boss || warningLevel === null;
+        if (boss) {
+            const names = { slime: "Slime", goblin: "Goblin", orc: "Orc" };
+            const hp = Math.max(0, Math.min(boss.maxHp, Math.ceil(boss.hp)));
+            this.bossName.textContent = `Boss — ${names[boss.kind]} · Nível ${boss.level}`;
+            this.bossHp.textContent = `${hp} / ${boss.maxHp}`;
+            this.bossFill.style.width = `${Math.max(0, Math.min(1, boss.hp / boss.maxHp)) * 100}%`;
+            const bar = this.bossFill.parentElement!;
+            bar.setAttribute("aria-valuemax", String(boss.maxHp));
+            bar.setAttribute("aria-valuenow", String(hp));
+        } else if (warningLevel !== null) {
+            this.bossWarning.textContent = `Boss se aproximando · Nível ${warningLevel}`;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -333,6 +389,19 @@ export class GameUI {
 
     /** Mostra as opções de um nível. Clique ou teclas 1 a 4 escolhem. */
     public showUpgrades(level: number, choices: Upgrade[], onPick: (upgrade: Upgrade) => void): void {
+        this.showUpgradeCards(choices, onPick, `Nível ${level}`, "Escolha um upgrade");
+    }
+
+    public showBossReward(reward: BossReward, choices: Upgrade[], onPick: (upgrade: Upgrade) => void): void {
+        this.showUpgradeCards(choices, onPick,
+            `Boss do nível ${reward.level} derrotado`, "Escolha sua recompensa",
+            `+${reward.xp} XP · +${reward.healed} de vida. Escolha um bônus extra; os upgrades de nível vêm a seguir.`);
+    }
+
+    private showUpgradeCards(
+        choices: Upgrade[], onPick: (upgrade: Upgrade) => void,
+        kicker: string, title: string, description?: string,
+    ): void {
         const cards = choices.map((u, i) => `
             <button class="sa-card" data-index="${i}" style="--accent:${accentFor(u)}">
                 <span class="key">${i + 1}</span>
@@ -345,10 +414,11 @@ export class GameUI {
 
         this.openOverlay(`
             <div class="sa-modal">
-                <div class="sa-kicker">Nível ${level}</div>
-                <h1 class="sa-title">Escolha um upgrade</h1>
+                <div class="sa-kicker">${escapeHtml(kicker)}</div>
+                <h1 class="sa-title">${escapeHtml(title)}</h1>
                 <div class="sa-stripe"></div>
-                <div class="sa-cards">${cards}</div>
+                ${description ? `<p class="sa-sub">${escapeHtml(description)}</p>` : ""}
+                <div class="sa-cards" style="--card-columns:${choices.length}">${cards}</div>
                 <p class="sa-help">Clique ou pressione <kbd>1</kbd> a <kbd>${choices.length}</kbd></p>
             </div>
         `);
@@ -362,9 +432,14 @@ export class GameUI {
             });
         });
 
+        let picked = false;
         const pick = (index: number) => {
+            if (picked || this.overlay !== overlay) return;
             const upgrade = choices[index];
-            if (upgrade) onPick(upgrade);
+            if (upgrade) {
+                picked = true;
+                onPick(upgrade);
+            }
         };
 
         this.overlay?.querySelectorAll<HTMLButtonElement>(".sa-card").forEach((card) => {
@@ -373,6 +448,7 @@ export class GameUI {
 
         // Atalhos de teclado: 1 a 4 (ou o número de opções disponíveis).
         this.keyHandler = (e: KeyboardEvent) => {
+            if (e.repeat) return;
             const n = Number(e.key);
             if (Number.isInteger(n) && n >= 1 && n <= choices.length) pick(n - 1);
         };

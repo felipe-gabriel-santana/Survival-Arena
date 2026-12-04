@@ -5,12 +5,14 @@ import { PLAYER, PlayerStats } from "../entities/player";
 import { PlayerModel } from "../entities/playerModel";
 import { WeaponOrbit } from "../entities/weaponModel";
 import { GameState, frameScale } from "../gameState";
-import { getUpgradeChoices, Upgrade } from "../entities/upgrade";
+import { getBossRewardChoices, getUpgradeChoices, Upgrade } from "../entities/upgrade";
 import { getWeapon } from "../entities/guns";
 import EnemySpawner from "./EnemySpawner";
 import { CameraManager } from "./cameraManager";
 import { ARENA } from "../entities/arena";
 import { GameUI } from "../ui/gameUI";
+import { BOSS, BossReward, getBossEncounters } from "../entities/boss";
+import { ENEMY_COLLISION_GROUPS } from "../entities/enemy";
 
 const inputMap: { [key: string]: boolean } = {};
 
@@ -52,22 +54,42 @@ export default class SceneComponent implements IScript {
     private onKeyDown?: (e: KeyboardEvent) => void;
     private onKeyUp?: (e: KeyboardEvent) => void;
     private onPointerLockChange?: () => void;
+    private upgradeScreen: "level" | "boss" | null = null;
+    private readonly pendingBossRewards: BossReward[] = [];
+    private readonly rewardedBossLevels = new Set<number>();
 
 
     public addXp(amount: number): void {
+        if (GameState.isGameOver || !Number.isFinite(amount) || amount <= 0) return;
         this.statsP.xp += amount;
-        if (this.statsP.xp >= this.statsP.xpToNextLevel) {
-            this.levelUp();
-        } else {
-            this.refreshHud();
-        }
+        this.refreshHud();
+        // Dano em área pode conceder XP enquanto outra escolha já está aberta.
+        if (this.upgradeScreen === null && this.statsP.xp >= this.statsP.xpToNextLevel) this.levelUp();
+    }
+
+    public receiveBossReward(level: number): void {
+        if (GameState.isGameOver || this.rewardedBossLevels.has(level)) return;
+        this.rewardedBossLevels.add(level);
+        const xp = this.statsP.xpToNextLevel;
+        const healed = Math.min(this.statsP.maxHp - this.statsP.hp,
+            Math.ceil(this.statsP.maxHp * BOSS.rewardHealFraction));
+        this.statsP.hp += healed;
+        this.statsP.xp += xp;
+        this.pendingBossRewards.push({ level, xp, healed });
+        this.refreshHud();
+        this.hud?.setBoss(null, null);
+        this.continueProgression();
     }
 
     private levelUp(): void {
         this.statsP.xp -= this.statsP.xpToNextLevel;
         this.statsP.level += 1;
+        getBossEncounters(this.mesh.getScene()).reachLevel(this.statsP.level);
         this.statsP.xpToNextLevel = Math.floor(this.statsP.xpToNextLevel * 1.3);
+        this.upgradeScreen = "level";
         GameState.isPaused = true;
+        for (const k in inputMap) inputMap[k] = false;
+        this.refreshHud();
         this.showUpgradeScreen();
     }
 
@@ -78,14 +100,29 @@ export default class SceneComponent implements IScript {
     }
 
     private chooseUpgrade(upgrade: Upgrade): void {
+        if (this.upgradeScreen === null || GameState.isGameOver) return;
+        this.upgradeScreen = null;
         this.applyUpgrade(upgrade);
         this.hud?.closeOverlay();
 
         const canvas = this.mesh.getScene().getEngine().getRenderingCanvas();
         setTimeout(() => canvas?.focus(), 50);
 
-        // Se o XP sobrou para mais um nível, abre outra escolha em vez de retomar.
-        if (this.statsP.xp >= this.statsP.xpToNextLevel) {
+        this.continueProgression();
+    }
+
+    /** Resolve recompensa e níveis em sequência, mantendo o jogo pausado até terminar. */
+    private continueProgression(): void {
+        if (GameState.isGameOver || this.upgradeScreen !== null) return;
+        const reward = this.pendingBossRewards.shift();
+        if (reward) {
+            this.upgradeScreen = "boss";
+            GameState.isPaused = true;
+            for (const k in inputMap) inputMap[k] = false;
+            this.unlockPointer();
+            const choices = getBossRewardChoices(this.statsP, BOSS.rewardChoices);
+            this.hud?.showBossReward(reward, choices, (upgrade) => this.chooseUpgrade(upgrade));
+        } else if (this.statsP.xp >= this.statsP.xpToNextLevel) {
             this.levelUp();
         } else {
             this.resumeGame();
@@ -115,6 +152,9 @@ export default class SceneComponent implements IScript {
 
     private triggerGameOver(): void {
         GameState.isGameOver = true;
+        this.pendingBossRewards.length = 0;
+        this.upgradeScreen = null;
+        this.hud?.setBoss(null, null);
         this.unlockPointer();
         this.hud?.showGameOver(
             {
@@ -176,6 +216,7 @@ export default class SceneComponent implements IScript {
 
     public onStart(): void {
         GameState.isPaused = true;
+        GameState.isGameOver = false;
         this.mesh.metadata = this.mesh.metadata ?? {};
         this.mesh.metadata.playerComponent = this;
 
@@ -210,7 +251,9 @@ export default class SceneComponent implements IScript {
         for (const child of this.mesh.getChildMeshes(false)) {
             if (child.checkCollisions) child.collisionGroup = OWN_COLLIDER_GROUP;
         }
-        this.mesh.collisionMask = -1 & ~OWN_COLLIDER_GROUP;
+        // Corpos de inimigos bloqueiam uns aos outros; o contato com o jogador
+        // continua sendo tratado por checkEnemyCollisions, como antes.
+        this.mesh.collisionMask = ~(OWN_COLLIDER_GROUP | ENEMY_COLLISION_GROUPS.mob | ENEMY_COLLISION_GROUPS.boss);
         this.playerModel = new PlayerModel(this.mesh);
         // Armas flutuando em volta do robô (a arma inicial continua no braço).
         this.weaponOrbit = new WeaponOrbit(this.mesh);
@@ -305,7 +348,9 @@ export default class SceneComponent implements IScript {
             const dx = this.mesh.position.x - enemy.position.x;
             const dz = this.mesh.position.z - enemy.position.z;
 
-            if (dx * dx + dz * dz > 300 * 300) {
+            const reach = enemy.getBoundingInfo().boundingSphere.radiusWorld
+                + this.mesh.getBoundingInfo().boundingSphere.radiusWorld;
+            if (dx * dx + dz * dz > reach * reach) {
                 continue;
             }
 
@@ -318,6 +363,10 @@ export default class SceneComponent implements IScript {
     }
 
     public onUpdate(): void {
+        if (!GameState.isGameOver) {
+            const encounters = getBossEncounters(this.mesh.getScene());
+            this.hud?.setBoss(encounters.active, encounters.warningLevel);
+        }
         if (GameState.isPaused || GameState.isGameOver) return;
 
         const dt = this.mesh.getScene().getEngine().getDeltaTime();
@@ -383,7 +432,10 @@ export default class SceneComponent implements IScript {
             this.projectiles,
             EnemySpawner.enemies
         );
+        // Uma morte pode abrir a recompensa durante a atualização dos projéteis.
+        if (GameState.isPaused || GameState.isGameOver) return;
         this.checkEnemyCollisions();
+        if (GameState.isGameOver) return;
 
         // movimento relativo ao giro da camera
         const camYaw = CameraManager.getYaw();
@@ -423,6 +475,10 @@ export default class SceneComponent implements IScript {
         if (this.onKeyUp) document.removeEventListener("keyup", this.onKeyUp);
         if (this.onPointerLockChange) document.removeEventListener("pointerlockchange", this.onPointerLockChange);
         for (const k in inputMap) inputMap[k] = false;
+        this.pendingBossRewards.length = 0;
+        this.rewardedBossLevels.clear();
+        this.upgradeScreen = null;
+        getBossEncounters(this.mesh.getScene()).reset();
         this.hud?.dispose();
         this.hud = undefined;
 
