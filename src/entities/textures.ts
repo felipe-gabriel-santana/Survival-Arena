@@ -5,6 +5,7 @@ import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import type { Scene } from "@babylonjs/core/scene";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
+import { assetUrl } from "@/assetPath";
 
 type Painter = (ctx: CanvasRenderingContext2D, size: number, rand: () => number) => void;
 
@@ -310,7 +311,7 @@ export function getRobotPBRTextures(scene: Scene): PBRTextureSet {
     return getPBRTextureSet(
         scene,
         "robot",
-        "/textures/robot/painted-metal",
+        assetUrl("/textures/robot/painted-metal"),
     );
 }
 
@@ -318,7 +319,7 @@ export function getGroundPBRTextures(scene: Scene): PBRTextureSet {
     return getPBRTextureSet(
         scene,
         "ground",
-        "/textures/arena/tiles072",
+        assetUrl("/textures/arena/tiles072"),
     );
 }
 
